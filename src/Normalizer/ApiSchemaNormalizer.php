@@ -14,6 +14,21 @@ use Yeremi\SchemaMapper\Exceptions\InvalidMappingException;
 class ApiSchemaNormalizer implements NormalizerInterface
 {
     /**
+     * @var list<SkippedItem>
+     */
+    private array $skippedItems = [];
+
+    /**
+     * @param bool $skipInvalidListItems When true, an item of a nested list (`isArray: true`) that can't be
+     *     mapped is dropped and reported through `getSkippedItems()` instead of failing the whole object.
+     *     Errors on the fields of the object passed to `normalize()` still throw.
+     */
+    public function __construct(
+        private readonly bool $skipInvalidListItems = false,
+    ) {
+    }
+
+    /**
      * Normalize the given data into the target class.
      *
      * @param array<string, mixed> $data The data to normalize.
@@ -23,6 +38,31 @@ class ApiSchemaNormalizer implements NormalizerInterface
      * @throws ReflectionException
      */
     public function normalize(array $data, string $targetClass): object
+    {
+        $this->skippedItems = [];
+
+        return $this->normalizeObject($data, $targetClass, '');
+    }
+
+    /**
+     * Nested list items skipped by the last `normalize()` call, in input order.
+     *
+     * Always empty unless the normalizer was built with `skipInvalidListItems: true`.
+     *
+     * @return list<SkippedItem>
+     */
+    public function getSkippedItems(): array
+    {
+        return $this->skippedItems;
+    }
+
+    /**
+     * @param array<mixed> $data Decoded JSON object; non-string keys never match an `ApiSchema` key.
+     * @param string $path Location of `$data` in the input, used to report skipped items.
+     * @throws InvalidMappingException
+     * @throws ReflectionException
+     */
+    private function normalizeObject(array $data, string $targetClass, string $path): object
     {
         /** @var class-string $targetClass */
         $reflectionClass = new ReflectionClass($targetClass);
@@ -44,16 +84,17 @@ class ApiSchemaNormalizer implements NormalizerInterface
             }
 
             $value = $data[$key];
+            $valuePath = $path === '' ? $key : $path . '.' . $key;
             $nestedClass = $apiSchemaAttribute->getTargetClass();
 
             // Handle nested objects
             if ($nestedClass && is_array($value)) {
                 // If it's an array, check if the property is a collection or an object.
                 if ($apiSchemaAttribute->isArray()) {
-                    $property->setValue($object, $this->normalizeList($value, $nestedClass, $property));
+                    $property->setValue($object, $this->normalizeList($value, $nestedClass, $property, $valuePath));
                 } else {
                     // If it's a nested object instead of an array of objects.
-                    $property->setValue($object, $this->normalize($value, $nestedClass));
+                    $property->setValue($object, $this->normalizeObject($value, $nestedClass, $valuePath));
                 }
 
                 continue;
@@ -68,12 +109,15 @@ class ApiSchemaNormalizer implements NormalizerInterface
     /**
      * Map a list of nested objects. `null` items are skipped and the result is re-indexed.
      *
+     * With `skipInvalidListItems`, an item that can't be mapped is dropped and reported instead of thrown.
+     *
      * @param array<mixed> $items
+     * @param string $path Location of the list in the input, used to report skipped items.
      * @return list<object>
      * @throws InvalidMappingException
      * @throws ReflectionException
      */
-    private function normalizeList(array $items, string $targetClass, ReflectionProperty $property): array
+    private function normalizeList(array $items, string $targetClass, ReflectionProperty $property, string $path): array
     {
         $nestedObjects = [];
         foreach ($items as $index => $item) {
@@ -81,19 +125,31 @@ class ApiSchemaNormalizer implements NormalizerInterface
                 continue;
             }
 
-            if (! is_array($item)) {
-                throw new InvalidMappingException(
-                    sprintf(
-                        "Invalid item at index %s for property '%s'. Expected array, got '%s'.",
-                        $index,
-                        $property->getName(),
-                        gettype($item)
-                    )
-                );
-            }
+            $itemPath = sprintf('%s[%s]', $path, $index);
+            // Items skipped inside this one are dropped with it, so only the outermost skip is reported.
+            $skippedBefore = count($this->skippedItems);
 
-            /** @var array<string, mixed> $item JSON objects decode to string-keyed arrays. */
-            $nestedObjects[] = $this->normalize($item, $targetClass);
+            try {
+                if (! is_array($item)) {
+                    throw new InvalidMappingException(
+                        sprintf(
+                            "Invalid item at index %s for property '%s'. Expected array, got '%s'.",
+                            $index,
+                            $property->getName(),
+                            gettype($item)
+                        )
+                    );
+                }
+
+                $nestedObjects[] = $this->normalizeObject($item, $targetClass, $itemPath);
+            } catch (InvalidMappingException $exception) {
+                if (! $this->skipInvalidListItems) {
+                    throw $exception;
+                }
+
+                $this->skippedItems = array_slice($this->skippedItems, 0, $skippedBefore);
+                $this->skippedItems[] = new SkippedItem($itemPath, $index, $targetClass, $exception->getMessage());
+            }
         }
 
         return $nestedObjects;

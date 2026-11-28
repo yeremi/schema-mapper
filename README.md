@@ -96,14 +96,33 @@ class MyUseCase {
 - Support for nested objects
 - Type validation
 - Nullable properties support
+- Optional skipping of invalid nested list items, with a report of what was skipped
 - Dependency injection ready with interfaces
 
 ## Error Handling
 
 The library throws specific exceptions:
 
-- `TypeMismatchException`: When the data type doesn't match the property type
+- `InvalidMappingException`: When a value doesn't match the property type, or a list item isn't an object
 - `ReflectionException`: When there are issues with class reflection
+
+### Skipping invalid items in nested lists
+
+By default, one invalid item in a nested list (`isArray: true`) makes the whole `normalize()` call throw. To keep the valid items instead, build the normalizer with `skipInvalidListItems: true`. Each dropped item is reported by `getSkippedItems()`, which is reset on every `normalize()` call:
+
+```php
+$normalizer = new ApiSchemaNormalizer(skipInvalidListItems: true);
+$list = $normalizer->normalize($response, MovieList::class);
+
+foreach ($normalizer->getSkippedItems() as $skipped) {
+    // e.g. "items[1]: Invalid type for parameter 'rating'. Expected 'float', got 'string'."
+    $logger->warning($skipped->getPath() . ': ' . $skipped->getReason());
+}
+```
+
+- An invalid item at any depth drops only that item (`items[0].genres[2]` drops one genre, not the movie).
+- Errors on the fields of the object passed to `normalize()` still throw.
+- `null` items are skipped in both modes and are not reported.
 
 ## Examples
 
