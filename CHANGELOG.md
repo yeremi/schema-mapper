@@ -2,6 +2,13 @@
 
 Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 
+# [2.1.0](https://github.com/yeremi/schema-mapper/compare/v2.0.0...v2.1.0) (2026-11-28)
+
+
+### Features
+
+* add opt-in skipping of invalid nested list items ([8ceff71](https://github.com/yeremi/schema-mapper/commit/8ceff718fe9c9fac90c89505b425de234eaa11af)), closes [#7](https://github.com/yeremi/schema-mapper/issues/7)
+
 # [2.0.0](https://github.com/yeremi/schema-mapper/compare/v1.0.2...v2.0.0) (2026-11-28)
 
 
