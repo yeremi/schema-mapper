@@ -104,6 +104,7 @@ class MyUseCase {
 The library throws specific exceptions:
 
 - `InvalidMappingException`: When a value doesn't match the property type, or a list item isn't an object
+- `InvalidSchemaException` (extends `InvalidMappingException`): When an `ApiSchema` declaration doesn't fit its property type, e.g. a target class on an `array` property without `isArray: true`. It points to a bug in the target classes and is checked, before mapping, whenever the key has a value
 - `ReflectionException`: When there are issues with class reflection
 
 ### Skipping invalid items in nested lists
@@ -122,6 +123,8 @@ foreach ($normalizer->getSkippedItems() as $skipped) {
 
 - An invalid item at any depth drops only that item (`items[0].genres[2]` drops one genre, not the movie).
 - Errors on the fields of the object passed to `normalize()` still throw.
+- `InvalidSchemaException` is never skipped: a wrong declaration would drop every item.
+- After a call that throws, `getSkippedItems()` is empty.
 - `null` items are skipped in both modes and are not reported.
 
 ## Examples

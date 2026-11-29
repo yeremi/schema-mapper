@@ -6,10 +6,15 @@ namespace Yeremi\SchemaMapper\Normalizer;
 
 use ReflectionClass;
 use ReflectionException;
+use ReflectionIntersectionType;
 use ReflectionNamedType;
 use ReflectionProperty;
+use ReflectionType;
+use ReflectionUnionType;
+use Throwable;
 use Yeremi\SchemaMapper\Attributes\ApiSchema;
 use Yeremi\SchemaMapper\Exceptions\InvalidMappingException;
+use Yeremi\SchemaMapper\Exceptions\InvalidSchemaException;
 
 class ApiSchemaNormalizer implements NormalizerInterface
 {
@@ -21,7 +26,8 @@ class ApiSchemaNormalizer implements NormalizerInterface
     /**
      * @param bool $skipInvalidListItems When true, an item of a nested list (`isArray: true`) that can't be
      *     mapped is dropped and reported through `getSkippedItems()` instead of failing the whole object.
-     *     Errors on the fields of the object passed to `normalize()` still throw.
+     *     Errors on the fields of the object passed to `normalize()` still throw, and so does an
+     *     `InvalidSchemaException`, since a wrong declaration fails for every item.
      */
     public function __construct(
         private readonly bool $skipInvalidListItems = false,
@@ -34,6 +40,7 @@ class ApiSchemaNormalizer implements NormalizerInterface
      * @param array<string, mixed> $data The data to normalize.
      * @param string $targetClass The target class to normalize the data into.
      * @return object The normalized object.
+     * @throws InvalidSchemaException When an `ApiSchema` declaration doesn't fit its property type.
      * @throws InvalidMappingException
      * @throws ReflectionException
      */
@@ -41,13 +48,21 @@ class ApiSchemaNormalizer implements NormalizerInterface
     {
         $this->skippedItems = [];
 
-        return $this->normalizeObject($data, $targetClass, '');
+        try {
+            return $this->normalizeObject($data, $targetClass, '');
+        } catch (Throwable $exception) {
+            // The call returned nothing, so there are no skipped items to report.
+            $this->skippedItems = [];
+
+            throw $exception;
+        }
     }
 
     /**
      * Nested list items skipped by the last `normalize()` call, in input order.
      *
-     * Always empty unless the normalizer was built with `skipInvalidListItems: true`.
+     * Always empty unless the normalizer was built with `skipInvalidListItems: true`,
+     * and empty after a call that threw.
      *
      * @return list<SkippedItem>
      */
@@ -89,6 +104,8 @@ class ApiSchemaNormalizer implements NormalizerInterface
 
             // Handle nested objects
             if ($nestedClass && is_array($value)) {
+                $this->assertNestedTargetFitsProperty($property, $nestedClass, $apiSchemaAttribute->isArray());
+
                 // If it's an array, check if the property is a collection or an object.
                 if ($apiSchemaAttribute->isArray()) {
                     $property->setValue($object, $this->normalizeList($value, $nestedClass, $property, $valuePath));
@@ -143,7 +160,7 @@ class ApiSchemaNormalizer implements NormalizerInterface
 
                 $nestedObjects[] = $this->normalizeObject($item, $targetClass, $itemPath);
             } catch (InvalidMappingException $exception) {
-                if (! $this->skipInvalidListItems) {
+                if (! $this->skipInvalidListItems || $exception instanceof InvalidSchemaException) {
                     throw $exception;
                 }
 
@@ -153,6 +170,95 @@ class ApiSchemaNormalizer implements NormalizerInterface
         }
 
         return $nestedObjects;
+    }
+
+    /**
+     * Check that the property type can hold what the `ApiSchema` declaration maps to it,
+     * before mapping, so a wrong declaration fails with its cause instead of a `TypeError`.
+     *
+     * @throws InvalidSchemaException
+     */
+    private function assertNestedTargetFitsProperty(ReflectionProperty $property, string $targetClass, bool $isList): void
+    {
+        $type = $property->getType();
+        // An unknown target class keeps failing with the ReflectionException it always did.
+        if (! class_exists($targetClass) || $this->typeAccepts($type, $targetClass, $isList, $property)) {
+            return;
+        }
+
+        $name = sprintf('%s::$%s', $property->getDeclaringClass()->getName(), $property->getName());
+
+        if ($isList) {
+            throw new InvalidSchemaException(sprintf(
+                "Invalid schema for property '%s': isArray maps a list of '%s', but the property type '%s' doesn't accept an array.",
+                $name,
+                $targetClass,
+                $type
+            ));
+        }
+
+        $hint = $this->typeAccepts($type, $targetClass, true, $property) ? ' Add isArray: true to map a list.' : '';
+
+        throw new InvalidSchemaException(sprintf(
+            "Invalid schema for property '%s': target class '%s' doesn't fit the property type '%s'.%s",
+            $name,
+            $targetClass,
+            $type,
+            $hint
+        ));
+    }
+
+    /**
+     * Whether a value of `$type` can hold a `$targetClass` object, or a list when `$isList` is true.
+     */
+    private function typeAccepts(?ReflectionType $type, string $targetClass, bool $isList, ReflectionProperty $property): bool
+    {
+        if ($type === null) {
+            return true;
+        }
+
+        if ($type instanceof ReflectionUnionType) {
+            foreach ($type->getTypes() as $member) {
+                if ($this->typeAccepts($member, $targetClass, $isList, $property)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if ($type instanceof ReflectionIntersectionType) {
+            foreach ($type->getTypes() as $member) {
+                if (! $this->typeAccepts($member, $targetClass, $isList, $property)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (! $type instanceof ReflectionNamedType) {
+            return true;
+        }
+
+        $typeName = $type->getName();
+        if ($typeName === 'mixed') {
+            return true;
+        }
+
+        if ($isList) {
+            return $typeName === 'array' || $typeName === 'iterable';
+        }
+
+        if ($typeName === 'object') {
+            return true;
+        }
+
+        if ($typeName === 'self') {
+            $typeName = $property->getDeclaringClass()->getName();
+        }
+
+        return ! $type->isBuiltin() && is_a($targetClass, $typeName, true);
     }
 
     /**
