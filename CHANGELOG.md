@@ -2,6 +2,13 @@
 
 Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 
+## [2.1.1](https://github.com/yeremi/schema-mapper/compare/v2.1.0...v2.1.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* throw InvalidSchemaException for declarations that don't fit ([7f436cd](https://github.com/yeremi/schema-mapper/commit/7f436cd739eeda1538ef4655b5b9fafd9766689c)), closes [#9](https://github.com/yeremi/schema-mapper/issues/9)
+
 # [2.1.0](https://github.com/yeremi/schema-mapper/compare/v2.0.0...v2.1.0) (2026-11-28)
 
 
